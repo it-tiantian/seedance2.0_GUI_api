@@ -1,0 +1,14 @@
+# 火山引擎 Seedance 2.0 多模态视频生成 GUI 工具 - 依赖包
+# 安装命令: pip install -r requirements.txt
+
+# 图像处理库
+Pillow>=10.0.0
+
+# HTTP 请求库
+requests>=2.31.0
+
+# 火山引擎 SDK (包含 Ark 和 TOS)
+volcengine-python-sdk[ark,tos]>=1.0.0
+
+# 可选: 用于环境变量管理
+python-dotenv>=1.0.0
