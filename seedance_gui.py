@@ -224,6 +224,36 @@ class LogHandler:
                 self.text_widget.see(tk.END)
 
 
+class HistoryManager:
+    """历史记录管理器，负责提交参数的持久化存储"""
+    def __init__(self, filename="seedance_history.json"):
+        self.filename = filename
+
+    def save_record(self, params: dict, task_id: str):
+        """保存单条生成记录"""
+        records = self.load_records()
+        record = {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "task_id": task_id,
+            "params": params
+        }
+        records.insert(0, record)  # 最新记录在最前
+        # 仅保留最近 50 条，防止文件过大
+        with open(self.filename, 'w', encoding='utf-8') as f:
+            json.dump(records[:50], f, ensure_ascii=False, indent=4)
+
+    def load_records(self) -> List[Dict]:
+        """加载所有历史记录"""
+        if not os.path.exists(self.filename):
+            return []
+        try:
+            with open(self.filename, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except Exception as e:
+            print(f"加载历史记录失败: {e}")
+            return []
+
+
 class SeedanceGUI:
     """Seedance 2.0 GUI 主界面"""
 
@@ -241,6 +271,7 @@ class SeedanceGUI:
         self.active_poll_task_id = None
         self.poll_attempts = {}
         self.processed_tasks = set()
+        self.history_manager = HistoryManager()
 
         # 创建界面
         self.create_widgets()
@@ -254,6 +285,7 @@ class SeedanceGUI:
 
         # 初始化模式要求
         self.update_mode_requirements()
+        self.refresh_history_list()
 
     def check_sdk(self):
         """检查火山方舟 Ark SDK 是否安装"""
@@ -607,9 +639,39 @@ class SeedanceGUI:
         result_frame = ttk.Frame(self.preview_notebook)
         self.preview_notebook.add(result_frame, text="生成结果")
 
-        self.result_text = scrolledtext.ScrolledText(result_frame, height=10, width=50)
+        # --- 提交快照区域 (Submission Snapshot) ---
+        snapshot_frame = ttk.LabelFrame(result_frame, text="当前提交快照", padding=10)
+        snapshot_frame.pack(fill=tk.X, pady=(0, 15))
+
+        self.snap_prompt = tk.Text(snapshot_frame, height=3, width=60, wrap=tk.WORD, state=tk.DISABLED, bg="#f0f0f0")
+        self.snap_prompt.pack(fill=tk.X, pady=(0, 5))
+
+        self.snap_assets = ttk.Label(snapshot_frame, text="素材: 无", foreground="gray")
+        self.snap_assets.pack(anchor=tk.W)
+
+        # --- 结果展示区域 (Result Display) ---
+        result_display_frame = ttk.LabelFrame(result_frame, text="生成成果预览", padding=10)
+        result_display_frame.pack(fill=tk.BOTH, expand=True)
+
+        self.result_text = scrolledtext.ScrolledText(result_display_frame, height=10, width=50)
         self.result_text.pack(fill=tk.BOTH, expand=True)
         self.result_text.insert("1.0", "视频生成结果将显示在这里...")
+
+        # 自动播放/快速打开按钮
+        self.play_btn = ttk.Button(result_display_frame, text="立即播放视频", state=tk.DISABLED, command=self.play_last_video)
+        self.play_btn.pack(pady=10)
+
+        # 历史记录区域 (移至下方)
+        history_frame = ttk.LabelFrame(result_frame, text="提交历史", padding=10)
+        history_frame.pack(fill=tk.X, pady=(15, 0))
+
+        self.history_listbox = tk.Listbox(history_frame, height=8)
+        self.history_listbox.pack(fill=tk.X, pady=5)
+        
+        btn_frame = ttk.Frame(history_frame)
+        btn_frame.pack(fill=tk.X)
+        ttk.Button(btn_frame, text="回填参数", command=self.load_selected_history).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="刷新历史", command=self.refresh_history_list).pack(side=tk.LEFT, padx=5)
 
         ttk.Label(result_frame, text="任务 ID 列表:").pack(anchor=tk.W, pady=(10, 0))
         self.task_listbox = tk.Listbox(result_frame, height=5)
@@ -955,6 +1017,94 @@ class SeedanceGUI:
             text=f"已添加: {len(self.audio_urls)}/{SeedanceConfig.AUDIO_MAX_COUNT} 个音频"
         )
 
+    def refresh_history_list(self):
+        """刷新历史记录列表显示"""
+        self.history_listbox.delete(0, tk.END)
+        records = self.history_manager.load_records()
+        for rec in records:
+            display_text = f"[{rec['timestamp']}] ID: {rec['task_id']} | Mode: {rec['params']['mode']} | Prompt: {rec['params']['prompt'][:20]}..."
+            self.history_listbox.insert(tk.END, display_text)
+
+    def load_selected_history(self):
+        """将选中的历史记录参数回填到界面"""
+        selection = self.history_listbox.curselection()
+        if not selection:
+            messagebox.showinfo("提示", "请先选择一条历史记录")
+            return
+
+        records = self.history_manager.load_records()
+        idx = selection[0]
+        if idx >= len(records): return
+        
+        rec = records[idx]
+        params = rec['params']
+
+        # 1. 回填提示词
+        self.prompt_text.delete("1.0", tk.END)
+        self.prompt_text.insert("1.0", params.get('prompt', ''))
+
+        # 2. 回填模式并更新UI可见性
+        self.generation_mode.set(params.get('mode', 'text_to_video'))
+        self.update_mode_requirements()
+
+        # 3. 回填素材 URL
+        self.image_urls = list(params.get('image_urls', []))
+        self.image_listbox.delete(0, tk.END)
+        for url in self.image_urls:
+            self.image_listbox.insert(tk.END, url)
+        self.update_image_limit()
+
+        self.video_urls = list(params.get('video_urls', []))
+        self.video_listbox.delete(0, tk.END)
+        for url in self.video_urls:
+            self.video_listbox.insert(tk.END, url)
+        self.update_video_limit()
+
+        self.audio_urls = list(params.get('audio_urls', []))
+        self.audio_listbox.delete(0, tk.END)
+        for url in self.audio_urls:
+            self.audio_listbox.insert(tk.END, url)
+        self.update_audio_limit()
+
+        # 4. 回填生成参数
+        self.duration_var.set(params.get('duration', '5'))
+        self.count_var.set(params.get('count', '1'))
+        self.resolution_var.set(params.get('resolution', '720p'))
+        self.aspect_ratio_var.set(params.get('ratio', '16:9'))
+
+        self.logger.log(f"已回填历史记录 {rec['task_id']} 的参数", "SUCCESS")
+
+    def play_last_video(self):
+        """播放最后一次生成的视频"""
+        # 从结果文本中尝试提取 URL
+        content = self.result_text.get("1.0", tk.END)
+        import re
+        urls = re.findall(r'https?://\S+', content)
+        if urls:
+            import webbrowser
+            webbrowser.open(urls[0])
+            self.logger.log(f"正在打开视频: {urls[0]}", "INFO")
+        else:
+            messagebox.showinfo("提示", "未在结果中找到可播放的视频链接")
+
+    def update_submission_snapshot(self):
+        """更新提交快照区域的内容"""
+        # 更新 Prompt
+        prompt = self.prompt_text.get("1.0", tk.END).strip()
+        self.snap_prompt.config(state=tk.NORMAL)
+        self.snap_prompt.delete("1.0", tk.END)
+        self.snap_prompt.insert("1.0", prompt)
+        self.snap_prompt.config(state=tk.DISABLED)
+
+        # 更新素材列表
+        assets = []
+        if self.image_urls: assets.append(f"图片({len(self.image_urls)})")
+        if self.video_urls: assets.append(f"视频({len(self.video_urls)})")
+        if self.audio_urls: assets.append(f"音频({len(self.audio_urls)})")
+        
+        asset_text = "素材: " + ", ".join(assets) if assets else "素材: 无"
+        self.snap_assets.config(text=asset_text)
+
     def clear_log(self):
         """清空日志"""
         self.log_text.config(state=tk.NORMAL)
@@ -1152,6 +1302,23 @@ class SeedanceGUI:
 
             self.logger.log(f"任务创建成功，任务 ID: {task_id}", "SUCCESS")
             if task_id:
+                # 更新提交快照 (新增)
+                self.root.after(0, self.update_submission_snapshot)
+
+                # 保存历史记录
+                params_snapshot = {
+                    "prompt": self.prompt_text.get("1.0", tk.END).strip(),
+                    "mode": self.generation_mode.get(),
+                    "image_urls": list(self.image_urls),
+                    "video_urls": list(self.video_urls),
+                    "audio_urls": list(self.audio_urls),
+                    "duration": self.duration_var.get(),
+                    "count": self.count_var.get(),
+                    "resolution": self.resolution_var.get(),
+                    "ratio": self.aspect_ratio_var.get()
+                }
+                self.history_manager.save_record(params_snapshot, task_id)
+
                 self.root.after(0, lambda: self.add_task_id_to_list(task_id))
             self.root.after(0, lambda: self.display_result({
                 "status": "success",
@@ -1355,7 +1522,7 @@ class SeedanceGUI:
             raise
 
     def upload_to_tos(self, file_path: str) -> Optional[str]:
-        """上传文件到TOS并返回URL"""
+        """上传文件到TOS并返回URL (支持预签名链接以确保API可访问)"""
         try:
             ak = self.tos_ak_entry.get().strip()
             sk = self.tos_sk_entry.get().strip()
@@ -1372,15 +1539,28 @@ class SeedanceGUI:
             client = TOSClientV2(Region(SeedanceConfig.TOS_REGION), credentials, endpoint)
 
             file_name = os.path.basename(file_path)
+            # 增加随机前缀防止同名覆盖
             key = f"seedance/{int(time.time())}_{file_name}"
 
             self.logger.log(f"开始上传文件到TOS: {file_path}", "INFO")
             with open(file_path, 'rb') as f:
                 client.put_object(bucket, key, f)
 
-            # 生成URL
-            url = f"https://{bucket}.{endpoint.replace('https://', '')}/{key}"
-            self.logger.log(f"文件上传成功: {url}", "SUCCESS")
+            # 为了确保 API 能直接访问，生成一个有效期为 7 天的预签名 URL
+            # 如果 Bucket 是公开读的，可以直接用拼接 URL；但为了通用性，推荐使用预签名
+            try:
+                # 尝试生成预签名 URL (Expires in 7 days)
+                url = client.get_presigned_url(
+                    bucket=bucket, 
+                    key=key, 
+                    expires=60 * 60 * 24 * 7, 
+                    method='GET'
+                )
+            except Exception as e:
+                self.logger.log(f"生成预签名URL失败，回退到拼接URL: {e}", "WARNING")
+                url = f"https://{bucket}.{endpoint.replace('https://', '')}/{key}"
+
+            self.logger.log(f"文件上传成功并获取访问链接: {url}", "SUCCESS")
             return url
         except Exception as e:
             self.logger.log(f"TOS上传失败: {e}", "ERROR")
